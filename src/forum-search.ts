@@ -1,5 +1,5 @@
 import { load } from "cheerio";
-import { navigateWithRetry } from "./browser.js";
+import { navigateWithRetry, paceRequests } from "./browser.js";
 import { getForumIndex } from "./forum-index.js";
 import { parseThreadList } from "./parsers/thread-list.js";
 import { normalizeName } from "./offset-discovery.js";
@@ -9,9 +9,13 @@ const SEARCH_URL = "https://www.unknowncheats.me/forum/search.php";
 export async function searchNativeThreads(query: string, titleOnly = true, sortBy = "relevancy", searchUser = "", deadlineAt?: number) {
   const { page } = await navigateWithRetry(SEARCH_URL, deadlineAt);
   const submitted = await page.evaluate((opts) => {
-    const form = [...document.forms].find((candidate) =>
-      candidate.querySelector('input[name="query"]') &&
-      (candidate.id === "searchform" || candidate.name === "searchform" || candidate.action.includes("search.php")));
+    // Prefer the advanced-search form (id="searchform") — it carries titleonly/sortby/
+    // searchuser. The navbar quicksearch posts the same action but any-word matches.
+    const byId = document.getElementById("searchform");
+    const form = (byId?.querySelector('input[name="query"]') ? byId : null) ??
+      [...document.forms].find((candidate) =>
+        candidate.querySelector('input[name="query"]') &&
+        (candidate.name === "searchform" || candidate.action.includes("search.php")));
     if (!form) return { ok: false, loginRequired: !!document.querySelector('input[name="securitytoken"][value="guest"]') };
     const input = form.querySelector('input[name="query"][size="35"]') as HTMLInputElement | null
       ?? form.querySelector('input[name="query"]') as HTMLInputElement | null;
@@ -33,16 +37,19 @@ export async function searchNativeThreads(query: string, titleOnly = true, sortB
     ? "Forum advanced search requires a logged-in session"
     : `Forum search form is unavailable (page: ${await page.title()})`);
 
+  await paceRequests();
   await Promise.all([
     page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: Math.max(1, Math.min(30_000, (deadlineAt ?? Infinity) - Date.now())) }),
     page.evaluate(() => {
-      const form = [...document.forms].find((candidate) =>
-        candidate.querySelector('input[name="query"]') &&
-        (candidate.id === "searchform" || candidate.name === "searchform" || candidate.action.includes("search.php")));
+      const byId = document.getElementById("searchform");
+      const form = (byId?.querySelector('input[name="query"]') ? byId : null) ??
+        [...document.forms].find((candidate) =>
+          candidate.querySelector('input[name="query"]') &&
+          (candidate.name === "searchform" || candidate.action.includes("search.php")));
       if (!form) throw new Error("Forum search form disappeared before submission");
       const button = form.querySelector('input[type="submit"], button[type="submit"]') as HTMLElement | null;
       if (button) button.click();
-      else form.requestSubmit();
+      else (form as HTMLFormElement).requestSubmit();
     }),
   ]);
 

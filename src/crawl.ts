@@ -2,7 +2,7 @@ import { navigateWithRetry, validateUrl } from "./browser.js";
 import { normalizeThreadUrl } from "./forum-url.js";
 
 const CACHE_TTL_MS = Number(process.env.UC_CACHE_TTL_MS ?? 5 * 60_000);
-const MIN_REQUEST_INTERVAL_MS = Number(process.env.UC_MIN_REQUEST_INTERVAL_MS ?? 900);
+const MIN_REQUEST_INTERVAL_MS = Number(process.env.UC_MIN_REQUEST_INTERVAL_MS ?? 1_200);
 const CACHE_MAX_ENTRIES = 128;
 
 interface CacheEntry {

@@ -32,6 +32,27 @@ function hasCloudflareChallenge(html: string): boolean {
 const NAV_TIMEOUT = 30_000;
 const NAV_TIMEOUT_RETRY = 60_000;
 const CF_WAIT_MS = Number(process.env.UC_CF_WAIT_MS ?? 45_000);
+// OpenWAF sits in front of UC now and 429s the whole page ("Too many requests /
+// Try again in N seconds") when requests come faster than ~1/sec. Pace every real
+// navigation and retry on the rate-limit page instead of surfacing it as content.
+const MIN_NAV_INTERVAL_MS = Number(process.env.UC_MIN_REQUEST_INTERVAL_MS ?? 1_200);
+const RATE_LIMIT_MAX_RETRIES = Number(process.env.UC_RATE_LIMIT_RETRIES ?? 3);
+let lastNavAt = 0;
+
+export async function paceRequests(): Promise<void> {
+  const wait = MIN_NAV_INTERVAL_MS - (Date.now() - lastNavAt);
+  if (wait > 0) await Bun.sleep(wait);
+  lastNavAt = Date.now();
+}
+
+function rateLimitWaitMs(html: string): number | null {
+  const title = html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? "";
+  const limited = /too many requests|rate limit/i.test(title) ||
+    (/reached the request limit/i.test(html) && /try again/i.test(html));
+  if (!limited) return null;
+  const m = html.match(/try again in\s+(\d+)\s*second/i);
+  return (m ? Number(m[1]) * 1_000 : 5_000) + 750;
+}
 
 function useRealDisplay(): boolean {
   return !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
@@ -212,6 +233,7 @@ function isNavigationAbortError(err: unknown): boolean {
 // challenge — caller then falls back to a real navigation.
 async function fetchSameOrigin(page: BrowserInstance["page"], url: string): Promise<string | null> {
   try {
+    await paceRequests();
     const current = new URL(page.url());
     const target = new URL(url);
     if (current.origin !== target.origin || current.protocol === "about:") return null;
@@ -254,14 +276,26 @@ export async function navigateWithRetry(url: string, deadlineAt?: number): Promi
       return fetched;
     }
 
-    await page.goto(url, { waitUntil, timeout: remaining(timeout) });
+    await paceRequests();
+    let rateLimitRetries = 0;
+    for (;;) {
+      await page.goto(url, { waitUntil, timeout: remaining(timeout) });
 
-    const html = await waitForChallenge(page, await page.content(), deadlineAt);
-    if (isApacheNotFoundPage(html)) throw new Error(`Forum page not found (HTTP 404): ${url}`);
-    remaining(1);
-
-    await saveCookies(page);
-    return html;
+      const html = await waitForChallenge(page, await page.content(), deadlineAt);
+      if (isApacheNotFoundPage(html)) throw new Error(`Forum page not found (HTTP 404): ${url}`);
+      const waitMs = rateLimitWaitMs(html);
+      if (waitMs === null) {
+        remaining(1);
+        await saveCookies(page);
+        return html;
+      }
+      if (++rateLimitRetries > RATE_LIMIT_MAX_RETRIES) {
+        throw new Error(`RateLimitedError: OpenWAF request limit still in effect after ${RATE_LIMIT_MAX_RETRIES} retries (${url})`);
+      }
+      console.error(`[browser] OpenWAF rate limit — waiting ${Math.ceil(waitMs / 1000)}s before retry ${rateLimitRetries}/${RATE_LIMIT_MAX_RETRIES}`);
+      await Bun.sleep(Math.min(waitMs, remaining(waitMs + 1_000)));
+      await paceRequests();
+    }
   };
 
   try {

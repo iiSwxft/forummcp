@@ -37,7 +37,7 @@ export function parseThreadList(html: string): ThreadListEntry[] {
       row.find(".threadlastpost .date, .time, .date").first().text().trim() || undefined;
 
     const subforum =
-      row.find("a[href*='forumdisplay'], .forumtitle").first().text().trim() || undefined;
+      row.find("a[href*='forumdisplay'], .forumtitle, td.alt1 a[href$='/']").first().text().trim() || undefined;
 
     const cells = row.find("td");
     let replies = 0;
