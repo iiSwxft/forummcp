@@ -140,7 +140,7 @@ async function extract7z(filePath: string, destDir: string): Promise<void> {
 export function registerDownloadFile(server: McpServer): void {
   server.tool(
     "download_file",
-    "Download a file attachment from UnknownCheats, extract archives (zip/rar/7z), and analyze contents. Returns file tree and text file previews.",
+    "Download an UnknownCheats attachment in the shared browser and optionally inspect its contents. For an authenticated download, check_login first; if signed out, use open_login and wait for the operator to sign in.",
     {
       url: z.string().url().describe("Direct download URL or UC attachment page URL"),
       analyze: z
@@ -178,7 +178,7 @@ export function registerDownloadFile(server: McpServer): void {
           });
         } else if (isDownloadsPage) {
           // UC downloads page — navigate, then find the "act=down&actionhash=" link
-          const navResult = await navigateWithRetry(url);
+          const navResult = await navigateWithRetry(url, undefined, { requireDocument: true });
           page = navResult.page;
 
           // UC download links have pattern: downloads.php?do=file&id=XXXX&act=down&actionhash=YYYY
@@ -220,7 +220,7 @@ export function registerDownloadFile(server: McpServer): void {
           }
         } else {
           // Generic page — navigate and look for attachment/download links
-          const navResult = await navigateWithRetry(url);
+          const navResult = await navigateWithRetry(url, undefined, { requireDocument: true });
           page = navResult.page;
 
           const attachmentUrl = await page.evaluate(() => {

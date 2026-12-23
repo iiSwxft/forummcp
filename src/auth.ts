@@ -1,8 +1,16 @@
 import { load } from "cheerio";
 
+const UC_LOGOUT_LINK = 'a[href*="login.php?do=logout"]';
+
 export function isLoggedIn(html: string): boolean {
   const $ = load(html);
-  return $('a[href*="login.php?do=logout"]').length > 0;
+  return $(UC_LOGOUT_LINK).length > 0;
+}
+
+export function requiresForumSearchLogin(html: string): boolean {
+  const $ = load(html);
+  if ($(UC_LOGOUT_LINK).length > 0) return false;
+  return $('input[name="securitytoken"][value="guest"], input[name="vb_login_password"]').length > 0;
 }
 
 // XenForo (CheatGlobal): XF2 stamps data-logged-in on <html>; also accept

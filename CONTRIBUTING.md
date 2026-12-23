@@ -1,14 +1,14 @@
-# Contributing to mcp-unknowncheat
+# Contributing to forummcp
 
-This server reads UnknownCheats forum pages through a local Chrome session and exposes the results as MCP tools. Contributions that fix a reproducible failure, improve parser coverage, or make tool output easier to verify are welcome.
+This server reads UnknownCheats and CheatGlobal forum pages through a local browser session and exposes the results as MCP tools. Contributions that fix a reproducible failure, improve parser coverage, or make tool output easier to verify are welcome.
 
 ## Start here
 
 You need [Bun](https://bun.sh) and Google Chrome or Chromium. Chrome is needed for live forum calls; the test suite runs locally without a forum account.
 
 ```sh
-git clone https://github.com/amangly/mcp-unknowncheat.git
-cd mcp-unknowncheat
+git clone https://github.com/iiSwxft/forummcp.git
+cd forummcp
 bun install --frozen-lockfile
 bun run typecheck
 bun run test
@@ -29,7 +29,7 @@ Keep each pull request to one behavior change. Avoid formatting unrelated files 
 
 ## Forum access and local data
 
-The project connects only to `unknowncheats.me`. Keep URL validation in the fetch path when adding a tool. Preserve the existing request throttle, queue, and time budgets; a new crawl path must have a clear upper bound.
+Keep the shared forum host allowlist in the fetch path when adding a tool. Preserve the existing request throttle, queue, and time budgets; a new crawl path must have a clear upper bound.
 
 The Chrome profile, cookies, SQLite index, downloaded attachments, and HTML exports can contain account or forum data. Do not commit them or paste them into issues. Prefer a minimal synthetic HTML sample that reproduces the selector or pagination problem. If live access is necessary to verify a fix, describe exactly which pages and tool calls were checked, and distinguish that observation from the offline test result.
 

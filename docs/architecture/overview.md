@@ -16,7 +16,7 @@ src/index.ts -> src/tools/*
 
 ## Browser and fetching
 
-`src/browser.ts` owns one Chrome session and shared page. `withBrowserSession` holds that page for an entire tool operation so another tool cannot navigate it mid-read. URL validation permits HTTP(S) requests only to `unknowncheats.me` hosts. Navigation retries a small set of browser failures and waits for a visible challenge when necessary.
+`src/browser.ts` owns one browser session and shared page. `withBrowserSession` holds that page for an entire tool operation so another tool cannot navigate it mid-read. URL validation permits HTTP(S) requests to the supported forum hosts. Navigation retries a small set of browser failures and waits for manual verification when necessary. `open_login` opens the forum without waiting for verification or credential entry, then releases the session so status can be checked after the operator signs in.
 
 `src/crawl.ts` normalizes thread URLs, validates the destination, caches HTML for five minutes by default, joins matching in-flight requests, and serializes requests behind a minimum interval. Callers can bypass the cache or pass a deadline. Multi-page tools cap the pages or threads they fetch and stop starting requests when their time budget expires. Keep incomplete coverage visible in tool output.
 
@@ -28,7 +28,7 @@ The Chrome profile and SQLite database are stored under the user's application d
 
 `search_index` queries the local SQLite FTS5 index without opening Chrome. `index_status` reports its coverage. `src/sync-index.ts` refreshes bounded subforum listings and samples the first and recent pages of selected threads; other browse and read tools also record pages they visit. The index is intentionally partial. A hit is a lead, and an absent hit is not proof that the forum has no match.
 
-`search_forum` uses the forum's native search when signed in. If that search is unavailable, it tries indexed titles and then relevant subforum listings. `find_latest_offsets` discovers candidate threads and compares recent pages. `src/thread-pages.ts` tracks page coverage for thread reads. A claim about the latest post needs the returned fetched page numbers and completion flag, not just a search result or first page.
+`search_forum` uses the forum's native search when signed in. It checks for a login gate on the search form itself rather than fetching the homepage first. If native search is unavailable, it tries indexed titles and then relevant subforum listings, except during a rate-limit cooldown when it stays local. `find_latest_offsets` discovers candidate threads and compares recent pages. `src/thread-pages.ts` tracks page coverage for thread reads. A claim about the latest post needs the returned fetched page numbers and completion flag, not just a search result or first page.
 
 ## Adding or changing a tool
 

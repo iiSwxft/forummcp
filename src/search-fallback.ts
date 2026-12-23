@@ -1,6 +1,7 @@
 import { load } from "cheerio";
 import { filterThreads, parseThreadList, type ThreadListEntry } from "./parsers/thread-list.js";
 import { preferredForumSlug } from "./offset-discovery.js";
+import { RateLimitedError } from "./rate-limit.js";
 
 function discoverSubforumSlugs(html: string): Array<{ slug: string; label: string }> {
   const $ = load(html);
@@ -61,7 +62,8 @@ export async function searchViaSubforums(
 
     try {
       html = await fetchHtml(url);
-    } catch {
+    } catch (error) {
+      if (error instanceof RateLimitedError) throw error;
       continue;
     }
 

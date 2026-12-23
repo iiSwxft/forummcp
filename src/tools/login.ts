@@ -1,8 +1,7 @@
-import { withBrowserSession } from "../browser.js";
+import { navigateWithRetry, paceRequests, readDocumentResponse, withBrowserSession } from "../browser.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { load } from "cheerio";
-import { navigateWithRetry } from "../browser.js";
 import { clearCache } from "../crawl.js";
 import { isLoggedIn } from "../auth.js";
 
@@ -11,26 +10,27 @@ const UC_LOGIN = "https://www.unknowncheats.me/forum/login.php";
 export function registerLogin(server: McpServer): void {
   server.tool(
     "login",
-    "Log into UnknownCheats with username and password",
+    "Legacy programmatic sign-in for UnknownCheats. For interactive sign-in, use open_login instead; do not request passwords in chat.",
     {
       username: z.string().describe("UnknownCheats username"),
       password: z.string().describe("UnknownCheats password"),
     },
     async ({ username, password }) => withBrowserSession(async () => {
       try {
-        const { page } = await navigateWithRetry(UC_LOGIN);
+        const { page } = await navigateWithRetry(UC_LOGIN, undefined, { requireDocument: true });
 
         // Fill login form — vBulletin field names
         await page.type('input[name="vb_login_username"]', username, { delay: 60 });
         await page.type('input[name="vb_login_password"], input[type="password"]', password, { delay: 60 });
 
         // Submit
-        await Promise.all([
+        await paceRequests();
+        const [response] = await Promise.all([
           page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30_000 }),
           page.click('input[type="submit"], button[type="submit"]'),
         ]);
 
-        const html = await page.content();
+        const html = await readDocumentResponse(page, response);
         const $ = load(html);
 
         const loggedIn = isLoggedIn(html);

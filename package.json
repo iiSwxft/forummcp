@@ -1,10 +1,10 @@
 {
-  "name": "mcp-unknowncheatz",
-  "version": "0.3.8",
+  "name": "forummcp",
+  "version": "0.4.0",
   "type": "module",
-  "description": "MCP server for searching and reading the UnknownCheats forum",
+  "description": "MCP server for searching and reading UnknownCheats and CheatGlobal",
   "bin": {
-    "mcp-unknowncheatz": "src/index.ts"
+    "forummcp": "src/index.ts"
   },
   "keywords": [
     "mcp",
@@ -18,11 +18,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/amangly/mcp-unknowncheat.git"
+    "url": "https://github.com/iiSwxft/forummcp.git"
   },
-  "homepage": "https://github.com/amangly/mcp-unknowncheat",
+  "homepage": "https://github.com/iiSwxft/forummcp",
   "bugs": {
-    "url": "https://github.com/amangly/mcp-unknowncheat/issues"
+    "url": "https://github.com/iiSwxft/forummcp/issues"
   },
   "engines": {
     "bun": ">=1.0.0"

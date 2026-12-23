@@ -1,17 +1,15 @@
 import { connect } from "puppeteer-real-browser";
 import { existsSync, mkdirSync } from "node:fs";
-import os from "node:os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { isApacheNotFoundPage, normalizeThreadUrl } from "./forum-url.js";
 import { getAvailableDebuggingPort } from "./browser-port.js";
+import { ForumCooldown, RateLimitedError } from "./rate-limit.js";
+import { defaultDataPath } from "./data-paths.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const COOKIES_PATH = path.join(__dirname, "..", "cookies.json");
-const DATA_DIR = process.platform === "win32"
-  ? path.join(process.env.LOCALAPPDATA ?? os.homedir(), "mcp-unknowncheat")
-  : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local", "share"), "mcp-unknowncheat");
-const PROFILE_DIR = process.env.UC_PROFILE_DIR ?? path.join(DATA_DIR, "chrome-profile");
+const PROFILE_DIR = process.env.UC_PROFILE_DIR ?? defaultDataPath("chrome-profile");
 // Interstitial-only markers. Do NOT add "challenge-platform" or bare
 // "cf-turnstile" — CF injects its beacon script into every cleared page.
 const CLOUDFLARE_INDICATORS = [
@@ -32,33 +30,31 @@ function hasCloudflareChallenge(html: string): boolean {
 const NAV_TIMEOUT = 30_000;
 const NAV_TIMEOUT_RETRY = 60_000;
 const CF_WAIT_MS = Number(process.env.UC_CF_WAIT_MS ?? 45_000);
-// OpenWAF sits in front of UC now and 429s the whole page ("Too many requests /
-// Try again in N seconds") when requests come faster than ~1/sec. Pace every real
-// navigation and retry on the rate-limit page instead of surfacing it as content.
 const MIN_NAV_INTERVAL_MS = Number(process.env.UC_MIN_REQUEST_INTERVAL_MS ?? 1_200);
-const RATE_LIMIT_MAX_RETRIES = Number(process.env.UC_RATE_LIMIT_RETRIES ?? 3);
+const configuredRetries = Number(process.env.UC_RATE_LIMIT_RETRIES ?? 3);
+const RATE_LIMIT_MAX_RETRIES = Number.isSafeInteger(configuredRetries) && configuredRetries >= 0 ? configuredRetries : 3;
+const cooldown = new ForumCooldown();
 let lastNavAt = 0;
 
-export async function paceRequests(): Promise<void> {
-  const wait = MIN_NAV_INTERVAL_MS - (Date.now() - lastNavAt);
-  if (wait > 0) await Bun.sleep(wait);
-  lastNavAt = Date.now();
-}
-
-function rateLimitWaitMs(html: string): number | null {
-  const title = html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? "";
-  const limited = /too many requests|rate limit/i.test(title) ||
-    (/reached the request limit/i.test(html) && /try again/i.test(html));
-  if (!limited) return null;
-  const m = html.match(/try again in\s+(\d+)\s*second/i);
-  return (m ? Number(m[1]) * 1_000 : 5_000) + 750;
+export async function paceRequests(deadlineAt = Infinity): Promise<void> {
+  for (;;) {
+    cooldown.assertReady();
+    const now = Date.now();
+    const wait = Math.max(0, MIN_NAV_INTERVAL_MS - (now - lastNavAt));
+    if (now + wait >= deadlineAt) throw new Error("Browser operation time budget exhausted");
+    if (!(wait > 0)) {
+      lastNavAt = now;
+      return;
+    }
+    await Bun.sleep(wait);
+  }
 }
 
 function useRealDisplay(): boolean {
   return !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 }
 
-function useHeadless(): boolean {
+export function useHeadless(): boolean {
   return process.env.UC_HEADLESS === "1" || (process.platform !== "win32" && !useRealDisplay());
 }
 
@@ -88,6 +84,17 @@ type BrowserInstance = {
   browser: Awaited<ReturnType<typeof connect>>["browser"];
   page: Awaited<ReturnType<typeof connect>>["page"];
 };
+
+type HttpResponse = NonNullable<Awaited<ReturnType<BrowserInstance["page"]["goto"]>>>;
+
+export async function readDocumentResponse(
+  page: Pick<BrowserInstance["page"], "content">,
+  response: Pick<HttpResponse, "status" | "headers"> | null,
+): Promise<string> {
+  const html = await page.content();
+  cooldown.checkResponse({ html, status: response?.status(), retryAfter: response?.headers()["retry-after"] });
+  return html;
+}
 
 let instance: BrowserInstance | null = null;
 let sessionTail: Promise<void> = Promise.resolve();
@@ -148,7 +155,7 @@ async function launchBrowser(): Promise<BrowserInstance> {
   const debuggingPort = await getAvailableDebuggingPort();
   const { browser, page } = await connect({
     headless: useHeadless(),
-    turnstile: true, // Auto-solve CF Turnstile checkboxes (CheatGlobal gate).
+    turnstile: false,
     args: onWayland ? ["--ozone-platform=wayland", "--start-maximized"] : ["--start-maximized"],
     customConfig: {
       ...(executablePath ? { chromePath: executablePath } : {}),
@@ -199,7 +206,7 @@ async function waitForChallenge(page: BrowserInstance["page"], initialHtml: stri
   }
   const waitMs = Number.isFinite(CF_WAIT_MS) ? Math.max(0, CF_WAIT_MS) : 45_000;
   const stopAt = Math.min(Date.now() + waitMs, deadlineAt ?? Infinity);
-  console.error(`[browser] Cloudflare challenge: auto-solving; click the checkbox in the visible window if it lingers (up to ${Math.ceil((stopAt - Date.now()) / 1000)} seconds).`);
+  console.error(`[browser] Complete Cloudflare verification manually in the visible browser (up to ${Math.ceil((stopAt - Date.now()) / 1000)} seconds).`);
   while (Date.now() < stopAt) {
     await Bun.sleep(Math.min(1_000, stopAt - Date.now()));
     try {
@@ -231,70 +238,67 @@ function isNavigationAbortError(err: unknown): boolean {
 // fetch() inside the already-loaded page context. Returns null when not
 // applicable (cross-origin, no page) or when the response still looks like a
 // challenge — caller then falls back to a real navigation.
-async function fetchSameOrigin(page: BrowserInstance["page"], url: string): Promise<string | null> {
+async function fetchSameOrigin(page: BrowserInstance["page"], url: string, deadlineAt: number, timeout: number): Promise<string | null> {
+  if (new URL(page.url()).origin !== new URL(url).origin) return null;
+  await paceRequests(deadlineAt);
+  let response;
   try {
-    await paceRequests();
-    const current = new URL(page.url());
-    const target = new URL(url);
-    if (current.origin !== target.origin || current.protocol === "about:") return null;
-    const html = await page.evaluate(async (u) => {
-      const r = await fetch(u, { credentials: "include" });
-      if (r.status >= 400) return `__HTTP_${r.status}__`;
-      return await r.text();
-    }, url);
-    if (typeof html !== "string" || html.startsWith("__HTTP_") || isPendingPage(html)) return null;
-    return html;
+    response = await page.evaluate(async (u, timeoutMs) => {
+      const r = await fetch(u, { credentials: "include", signal: AbortSignal.timeout(timeoutMs) });
+      return { status: r.status, retryAfter: r.headers.get("retry-after"), html: await r.text() };
+    }, url, Math.max(1, Math.min(timeout, deadlineAt - Date.now())));
   } catch {
     return null;
   }
+  cooldown.checkResponse(response);
+  if (response.status === 404) throw new Error(`Forum page not found (HTTP 404): ${url}`);
+  if (response.status >= 400 || isPendingPage(response.html)) return null;
+  return response.html;
 }
 
-export async function navigateWithRetry(url: string, deadlineAt?: number): Promise<{ page: BrowserInstance["page"]; html: string }> {
+export async function navigateWithRetry(
+  url: string,
+  deadlineAt = Infinity,
+  { requireDocument = false, waitForVerification = true } = {},
+): Promise<{ page: BrowserInstance["page"]; html: string }> {
   url = normalizeThreadUrl(url);
   validateUrl(url);
+  cooldown.assertReady();
+  if (Date.now() >= deadlineAt) throw new Error("Browser operation time budget exhausted");
   let page = await getPage();
-  let navRetried = false;
-  let detachedRetried = false;
+  let rateLimitRetries = 0;
 
   const remaining = (maximum: number): number => {
-    if (deadlineAt === undefined) return maximum;
     const left = deadlineAt - Date.now();
     if (left <= 0) throw new Error("Browser operation time budget exhausted");
     return Math.max(1, Math.min(maximum, left));
   };
 
-  const attempt = async (timeout: number, waitUntil: "networkidle2" | "domcontentloaded" = "domcontentloaded"): Promise<string> => {
-    // Same-origin in-page fetch first: clearance + session cookies ride along
-    // and CF interstitials gate document navigations, not XHR from an
-    // already-cleared page. Skipping the nav avoids re-challenges on
-    // aggressive sites (CheatGlobal challenges per goto).
-    const fetched = await fetchSameOrigin(page, url);
-    if (fetched !== null) {
-      if (isApacheNotFoundPage(fetched)) throw new Error(`Forum page not found (HTTP 404): ${url}`);
-      remaining(1);
-      await saveCookies(page);
-      return fetched;
-    }
-
-    await paceRequests();
-    let rateLimitRetries = 0;
+  const attempt = async (timeout: number): Promise<string> => {
     for (;;) {
-      await page.goto(url, { waitUntil, timeout: remaining(timeout) });
-
-      const html = await waitForChallenge(page, await page.content(), deadlineAt);
-      if (isApacheNotFoundPage(html)) throw new Error(`Forum page not found (HTTP 404): ${url}`);
-      const waitMs = rateLimitWaitMs(html);
-      if (waitMs === null) {
+      try {
+        // An HTML-only fetch does not put the requested form in the shared tab.
+        let html = requireDocument ? null : await fetchSameOrigin(page, url, deadlineAt, timeout);
+        if (html === null) {
+          await paceRequests(deadlineAt);
+          const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: remaining(timeout) });
+          const initialHtml = await readDocumentResponse(page, response);
+          html = waitForVerification ? await waitForChallenge(page, initialHtml, deadlineAt) : initialHtml;
+          if (html !== initialHtml) cooldown.checkResponse({ html });
+          if (response?.status() === 404) throw new Error(`Forum page not found (HTTP 404): ${url}`);
+        }
+        if (isApacheNotFoundPage(html)) throw new Error(`Forum page not found (HTTP 404): ${url}`);
         remaining(1);
         await saveCookies(page);
         return html;
+      } catch (error) {
+        if (!(error instanceof RateLimitedError) || rateLimitRetries >= RATE_LIMIT_MAX_RETRIES) throw error;
+        const now = Date.now();
+        const wait = Math.max(0, error.retryAt - now);
+        if (wait > NAV_TIMEOUT || now + wait >= deadlineAt) throw error;
+        rateLimitRetries++;
+        await Bun.sleep(wait);
       }
-      if (++rateLimitRetries > RATE_LIMIT_MAX_RETRIES) {
-        throw new Error(`RateLimitedError: OpenWAF request limit still in effect after ${RATE_LIMIT_MAX_RETRIES} retries (${url})`);
-      }
-      console.error(`[browser] OpenWAF rate limit — waiting ${Math.ceil(waitMs / 1000)}s before retry ${rateLimitRetries}/${RATE_LIMIT_MAX_RETRIES}`);
-      await Bun.sleep(Math.min(waitMs, remaining(waitMs + 1_000)));
-      await paceRequests();
     }
   };
 
@@ -302,15 +306,13 @@ export async function navigateWithRetry(url: string, deadlineAt?: number): Promi
     const html = await attempt(NAV_TIMEOUT);
     return { page, html };
   } catch (err) {
-    if (isNavigationAbortError(err) && !navRetried) {
+    if (isNavigationAbortError(err)) {
       console.error("[browser] Navigation aborted (often ads), retrying with domcontentloaded...");
-      navRetried = true;
-      const html = await attempt(NAV_TIMEOUT_RETRY, "domcontentloaded");
+      const html = await attempt(NAV_TIMEOUT_RETRY);
       return { page, html };
     }
-    if (isDetachedError(err) && !detachedRetried) {
+    if (isDetachedError(err)) {
       console.error("[browser] Detached frame error, relaunching browser and retrying...");
-      detachedRetried = true;
       page = await ensureFreshBrowser();
       const html = await attempt(NAV_TIMEOUT_RETRY);
       return { page, html };

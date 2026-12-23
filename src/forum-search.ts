@@ -1,13 +1,23 @@
 import { load } from "cheerio";
-import { navigateWithRetry, paceRequests } from "./browser.js";
+import { navigateWithRetry, paceRequests, readDocumentResponse } from "./browser.js";
 import { getForumIndex } from "./forum-index.js";
 import { parseThreadList } from "./parsers/thread-list.js";
 import { normalizeName } from "./offset-discovery.js";
+import { requiresForumSearchLogin } from "./auth.js";
 
 const SEARCH_URL = "https://www.unknowncheats.me/forum/search.php";
 
+export class SearchLoginRequiredError extends Error {
+  constructor() {
+    super("Forum advanced search requires a logged-in session");
+    this.name = "SearchLoginRequiredError";
+  }
+}
+
 export async function searchNativeThreads(query: string, titleOnly = true, sortBy = "relevancy", searchUser = "", deadlineAt?: number) {
-  const { page } = await navigateWithRetry(SEARCH_URL, deadlineAt);
+  const { page, html: searchFormHtml } = await navigateWithRetry(SEARCH_URL, deadlineAt, { requireDocument: true });
+  if (requiresForumSearchLogin(searchFormHtml)) throw new SearchLoginRequiredError();
+
   const submitted = await page.evaluate((opts) => {
     // Prefer the advanced-search form (id="searchform") — it carries titleonly/sortby/
     // searchuser. The navbar quicksearch posts the same action but any-word matches.
@@ -15,11 +25,11 @@ export async function searchNativeThreads(query: string, titleOnly = true, sortB
     const form = (byId?.querySelector('input[name="query"]') ? byId : null) ??
       [...document.forms].find((candidate) =>
         candidate.querySelector('input[name="query"]') &&
-        (candidate.name === "searchform" || candidate.action.includes("search.php")));
-    if (!form) return { ok: false, loginRequired: !!document.querySelector('input[name="securitytoken"][value="guest"]') };
+        (candidate.name === "searchform" || (candidate.action.includes("search.php") && candidate.querySelector('select[name="titleonly"]'))));
+    if (!form) return false;
     const input = form.querySelector('input[name="query"][size="35"]') as HTMLInputElement | null
       ?? form.querySelector('input[name="query"]') as HTMLInputElement | null;
-    if (!input) return { ok: false, loginRequired: false };
+    if (!input) return false;
     input.value = opts.query;
     const titleSelect = form.querySelector('select[name="titleonly"]') as HTMLSelectElement | null;
     if (titleSelect?.querySelector(`option[value="${opts.titleOnly ? "1" : "0"}"]`)) titleSelect.value = opts.titleOnly ? "1" : "0";
@@ -31,21 +41,19 @@ export async function searchNativeThreads(query: string, titleOnly = true, sortB
       const userInput = form.querySelector('input[name="searchuser"]') as HTMLInputElement | null;
       if (userInput) userInput.value = opts.searchUser;
     }
-    return { ok: true, loginRequired: false };
+    return true;
   }, { query, titleOnly, sortBy, searchUser });
-  if (!submitted.ok) throw new Error(submitted.loginRequired
-    ? "Forum advanced search requires a logged-in session"
-    : `Forum search form is unavailable (page: ${await page.title()})`);
+  if (!submitted) throw new Error(`Forum search form is unavailable (page: ${await page.title()})`);
 
-  await paceRequests();
-  await Promise.all([
+  await paceRequests(deadlineAt);
+  const [response] = await Promise.all([
     page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: Math.max(1, Math.min(30_000, (deadlineAt ?? Infinity) - Date.now())) }),
     page.evaluate(() => {
       const byId = document.getElementById("searchform");
       const form = (byId?.querySelector('input[name="query"]') ? byId : null) ??
         [...document.forms].find((candidate) =>
           candidate.querySelector('input[name="query"]') &&
-          (candidate.name === "searchform" || candidate.action.includes("search.php")));
+          (candidate.name === "searchform" || (candidate.action.includes("search.php") && candidate.querySelector('select[name="titleonly"]'))));
       if (!form) throw new Error("Forum search form disappeared before submission");
       const button = form.querySelector('input[type="submit"], button[type="submit"]') as HTMLElement | null;
       if (button) button.click();
@@ -53,7 +61,8 @@ export async function searchNativeThreads(query: string, titleOnly = true, sortB
     }),
   ]);
 
-  const html = await page.content();
+  const html = await readDocumentResponse(page, response);
+  if (requiresForumSearchLogin(html)) throw new SearchLoginRequiredError();
   const parsed = parseThreadList(html);
   const $ = load(html);
   const pageTitle = $("title").text().trim();

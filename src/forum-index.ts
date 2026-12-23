@@ -1,16 +1,13 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import type { ThreadListEntry } from "./parsers/thread-list.js";
 import type { ThreadPost } from "./types.js";
 import type { ThreadData } from "./types.js";
 import { normalizeThreadUrl } from "./forum-url.js";
+import { defaultDataPath } from "./data-paths.js";
 
-const DATA_DIR = process.platform === "win32"
-  ? path.join(process.env.LOCALAPPDATA ?? os.homedir(), "mcp-unknowncheat")
-  : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local", "share"), "mcp-unknowncheat");
-const DEFAULT_PATH = path.join(DATA_DIR, "forum-index.sqlite");
+const DEFAULT_PATH = defaultDataPath("forum-index.sqlite");
 
 export interface IndexHit {
   kind: "thread" | "post";

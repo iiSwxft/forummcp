@@ -1,8 +1,7 @@
-import { withBrowserSession } from "../browser.js";
+import { navigateWithRetry, paceRequests, readDocumentResponse, withBrowserSession } from "../browser.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { load } from "cheerio";
-import { navigateWithRetry } from "../browser.js";
 import { clearCache } from "../crawl.js";
 import { isLoggedInXenForo, xenForoUsername } from "../auth.js";
 
@@ -12,14 +11,14 @@ const CG_HOME = "https://cheatglobal.com/";
 export function registerCgLogin(server: McpServer): void {
   server.tool(
     "cg_login",
-    "Log into CheatGlobal with username/email and password. If a Cloudflare checkbox appears, complete it in the visible Chrome window. Session persists in the shared browser profile.",
+    "Legacy programmatic sign-in for CheatGlobal. For interactive sign-in, use open_login instead; do not request passwords in chat.",
     {
       username: z.string().describe("CheatGlobal username or email"),
       password: z.string().describe("CheatGlobal password"),
     },
     async ({ username, password }) => withBrowserSession(async () => {
       try {
-        const { page } = await navigateWithRetry(CG_LOGIN);
+        const { page } = await navigateWithRetry(CG_LOGIN, undefined, { requireDocument: true });
 
         // XenForo login form fields.
         await page.waitForSelector('input[name="login"]', { timeout: 15_000 });
@@ -33,12 +32,13 @@ export function registerCgLogin(server: McpServer): void {
           if (!checked) await remember.click();
         }
 
-        await Promise.all([
+        await paceRequests();
+        const [response] = await Promise.all([
           page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30_000 }),
           page.click('button[type="submit"], input[type="submit"]'),
         ]);
 
-        const html = await page.content();
+        const html = await readDocumentResponse(page, response);
 
         if (!isLoggedInXenForo(html)) {
           const $ = load(html);
